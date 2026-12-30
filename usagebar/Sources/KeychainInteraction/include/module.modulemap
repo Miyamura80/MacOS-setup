@@ -1,0 +1,4 @@
+module KeychainInteraction {
+    header "KeychainInteraction.h"
+    export *
+}

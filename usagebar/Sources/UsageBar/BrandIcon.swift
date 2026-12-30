@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
 
-enum UsageProvider: String, CaseIterable, Identifiable {
-    case codex, claude
-    var id: Self { self }
-    var title: String { self == .codex ? "Codex" : "Claude" }
-    var meters: [Meter] { self == .codex ? [.codexWeek] : [.claudeWeek, .claudeSession] }
+extension UsageProvider {
+    private var iconName: String {
+        switch self {
+        case .codex: return "chatgpt"
+        case .claude: return "claude"
+        case .antigravity: return "gemini-cli"
+        }
+    }
 
     var image: NSImage? { Self.images[self] }
     // SwiftPM 6.1 and 6.4 generate different Bundle.module lookups. A packaged app
@@ -18,7 +21,7 @@ enum UsageProvider: String, CaseIterable, Identifiable {
         return nil
     }()
     private static let images: [Self: NSImage] = Dictionary(uniqueKeysWithValues: allCases.compactMap { provider in
-        guard let url = resourceBundle?.url(forResource: provider == .codex ? "chatgpt" : "claude", withExtension: "svg", subdirectory: "Icons"),
+        guard let url = resourceBundle?.url(forResource: provider.iconName, withExtension: "svg", subdirectory: "Icons"),
               let image = NSImage(contentsOf: url) else { return nil }
         image.isTemplate = provider == .codex
         return (provider, image)
@@ -48,35 +51,42 @@ enum TrayImage {
     static func make(readings: [Meter: Reading]) -> NSImage {
         let image = NSImage(size: NSSize(width: 42, height: 20), flipped: false) { _ in
             for provider in UsageProvider.allCases {
-                let iconRect = NSRect(x: 0, y: provider == .codex ? 10 : 0, width: 10, height: 10)
+                let center: CGFloat
+                switch provider {
+                case .codex: center = 16.5
+                case .claude: center = 10
+                case .antigravity: center = 3.5
+                }
+                let iconRect = NSRect(x: 1, y: center - 3.5, width: 7, height: 7)
                 provider.image?.draw(in: iconRect)
                 if provider == .codex {
                     // Tint the ChatGPT SVG to match the current menu bar appearance.
                     NSColor.labelColor.setFill()
                     iconRect.fill(using: .sourceAtop)
                 }
-                for (index, meter) in provider.meters.enumerated() {
-                    let y: CGFloat = provider == .codex ? 16 : (index == 0 ? 7.5 : 2)
-                    let track = NSRect(x: 14, y: y, width: 28, height: 3)
+                let meters = provider.visibleMeters(in: readings)
+                for (index, meter) in meters.enumerated() {
+                    let offset = (CGFloat(meters.count - 1) / 2 - CGFloat(index)) * 3
+                    let track = NSRect(x: 11, y: center + offset - 1, width: 31, height: 2)
                     NSColor.labelColor.withAlphaComponent(0.18).setFill()
-                    NSBezierPath(roundedRect: track, xRadius: 1.5, yRadius: 1.5).fill()
+                    NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
                     let reading = readings[meter]
                     if let window = reading?.window {
                         let stale = reading?.isStale() ?? true
                         (stale ? NSColor.secondaryLabelColor : meter.nsColor).setFill()
                         if window.used > 0 {
                             NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY,
-                                width: max(1, track.width * window.used / 100), height: 3),
-                                xRadius: 1.5, yRadius: 1.5).fill()
+                                width: max(1, track.width * window.used / 100), height: track.height),
+                                xRadius: 1, yRadius: 1).fill()
                         }
                         if stale {
                             NSColor.labelColor.setFill()
-                            NSBezierPath(ovalIn: NSRect(x: track.maxX - 3, y: track.minY, width: 3, height: 3)).fill()
+                            NSBezierPath(ovalIn: NSRect(x: track.maxX - track.height, y: track.minY, width: track.height, height: track.height)).fill()
                         }
                     } else {
                         NSColor.secondaryLabelColor.setFill()
-                        NSBezierPath(roundedRect: NSRect(x: track.midX - 3, y: track.minY, width: 6, height: 3),
-                                     xRadius: 1.5, yRadius: 1.5).fill()
+                        NSBezierPath(roundedRect: NSRect(x: track.midX - 3, y: track.minY, width: 6, height: track.height),
+                                     xRadius: 1, yRadius: 1).fill()
                     }
                 }
             }

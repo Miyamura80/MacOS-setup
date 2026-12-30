@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 enum CodexProvider {
-    static func fetch() async throws -> UsageWindow {
+    static func fetch() async throws -> [Meter: UsageWindow] {
         try await Task.detached(priority: .utility) { try readLimits() }.value
     }
 
@@ -19,7 +19,7 @@ enum CodexProvider {
     }
 
     // An explicit executable and short timeout let tests use local RPC fixtures, never real accounts.
-    static func readLimits(executableURL: URL? = nil, timeout: TimeInterval = 25) throws -> UsageWindow {
+    static func readLimits(executableURL: URL? = nil, timeout: TimeInterval = 25) throws -> [Meter: UsageWindow] {
         let process = Process()
         process.executableURL = try executableURL ?? executable()
         process.arguments = ["app-server", "--listen", "stdio://"]
