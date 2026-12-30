@@ -5,6 +5,9 @@ let package = Package(
     name: "UsageBar",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "UsageBar", targets: ["UsageBar"])],
-    targets: [.executableTarget(name: "UsageBar", resources: [.copy("Resources/Icons")])],
+    targets: [
+        .target(name: "KeychainInteraction", linkerSettings: [.linkedFramework("Security")]),
+        .executableTarget(name: "UsageBar", dependencies: ["KeychainInteraction"], resources: [.copy("Resources/Icons")])
+    ],
     swiftLanguageModes: [.v5]
 )

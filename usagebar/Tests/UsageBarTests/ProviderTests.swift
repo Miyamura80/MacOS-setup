@@ -31,7 +31,7 @@ extension UsageChecks {
         let wrongLegacy = Data(#"{"rateLimits":{"limitId":"other","secondary":{"usedPercent":50,"windowDurationMins":10080}}}"#.utf8)
         try rejects { _ = try UsageParser.codex(wrongLegacy) }
         let nullDuration = Data(#"{"rateLimits":{"primary":{"windowDurationMins":null},"secondary":{"usedPercent":5,"windowDurationMins":10080}}}"#.utf8)
-        try expect(try UsageParser.codex(nullDuration).used == 5, "An unreported primary duration cannot hide a valid weekly window")
+        try expect(try UsageParser.codex(nullDuration)[.codexWeek]?.used == 5, "An unreported primary duration cannot hide a valid weekly window")
     }
 
     static func credentials() throws {
@@ -46,7 +46,23 @@ extension UsageChecks {
         ] { try rejects { _ = try ClaudeProvider.token(from: Data(payload.utf8), now: now) } }
         let home = URL(fileURLWithPath: "/test-home")
         try expect(ClaudeProvider.credentialDirectory(environment: [:], home: home).path == "/test-home/.claude", "Default credentials directory")
+        let services = ClaudeProvider.keychainServices(environment: [:], home: home)
+        try expect(services.count == 2 && services[0] == "Claude Code-credentials", "Prefer the standard default login and recover earlier explicitly selected default logins")
+        let explicit = ClaudeProvider.keychainServices(environment: ["CLAUDE_CONFIG_DIR": "/test-home/.claude"], home: home)
+        try expect(explicit == [services[1]], "An explicitly selected directory uses only its hashed Keychain service")
+        try expect(explicit == ["Claude Code-credentials-e3dba04f"], "Match the Claude CLI's SHA-256 service suffix")
+        let custom = ClaudeProvider.keychainServices(environment: ["CLAUDE_CONFIG_DIR": "/other-profile"], home: home)
+        try expect(custom.count == 1 && !services.contains(custom[0]), "Never fall back to a different profile's login")
+        try expect(ClaudeProvider.keychainServices(environment: ["CLAUDE_SECURESTORAGE_CONFIG_DIR": ""], home: home) == ["Claude Code-credentials"], "Respect the CLI's explicit default secure-storage override")
         try expect(ClaudeProvider.credentialDirectory(environment: ["CLAUDE_CONFIG_DIR": "/other-profile"], home: home).path == "/other-profile", "Keep custom profiles isolated")
+        let cache = ClaudeAccessTokenCache()
+        cache.store(ClaudeAccessToken(token: "fixture-access-token", expiresAt: now.addingTimeInterval(60), plan: "Max"), for: "profile-a")
+        try expect(cache.token(for: "profile-a", now: now)?.token == "fixture-access-token", "Reuse an authorized access token between refreshes")
+        try expect(cache.token(for: "profile-b", now: now) == nil, "Never reuse another profile's token")
+        try expect(cache.token(for: "profile-a", now: now.addingTimeInterval(60)) == nil, "Discard cached credentials when they expire")
+        cache.store(ClaudeAccessToken(token: "replacement", expiresAt: now.addingTimeInterval(60), plan: "Max"), for: "profile-a")
+        cache.removeAll()
+        try expect(cache.token(for: "profile-a", now: now) == nil, "Discard cached credentials for a new sign-in or rejected token")
     }
 
     static func claudeTransport() async throws {
@@ -56,6 +72,8 @@ extension UsageChecks {
         defer { session.invalidateAndCancel(); MockUsageProtocol.handler = nil }
         MockUsageProtocol.handler = { request in
             try expect(request.url?.absoluteString == "https://api.anthropic.com/api/oauth/usage", "Only send credentials to Anthropic's usage endpoint")
+            try expect(request.cachePolicy == .reloadIgnoringLocalCacheData &&
+                       request.value(forHTTPHeaderField: "Cache-Control") == "no-cache", "Request fresh usage rather than a cached response")
             try expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only", "Send the test access token")
             try expect(request.value(forHTTPHeaderField: "anthropic-beta") == "oauth-2025-04-20", "Send the required beta header")
             return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
@@ -117,7 +135,7 @@ extension UsageChecks {
         printf '%s\n' '{"id":2,"result":{"rateLimits":{"secondary":{"usedPercent":37,"windowDurationMins":10080}}}}'
         exec /bin/sleep 30
         """#)
-        try expect(try CodexProvider.readLimits(executableURL: script, timeout: 2).used == 37, "RPC handshake, fragmented lines, unrelated IDs, and decoding")
+        try expect(try CodexProvider.readLimits(executableURL: script, timeout: 2)[.codexWeek]?.used == 37, "RPC handshake, fragmented lines, unrelated IDs, and decoding")
         // Close the input pipe before replying, forcing the client's next write to encounter EPIPE.
         for _ in 0..<3 {
             try fixture(#"""
@@ -148,5 +166,63 @@ extension UsageChecks {
         let pidText = try String(contentsOf: directory.appendingPathComponent("pid"), encoding: .utf8)
         guard let pid = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw Failure(description: "Fixture PID missing") }
         try expect(kill(pid, 0) == -1 && errno == ESRCH, "Reap a child that ignores SIGTERM")
+    }
+}
+
+extension UsageChecks {
+    static func antigravityUsage() throws {
+        func response(_ buckets: String) -> String {
+            #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0}]},{"buckets":[\#(buckets)]}]}}}"#
+        }
+        let json = response(#"{"id":"gemini-5h","window":"5h","remaining_fraction":0.34886,"reset_time":"2026-12-12T18:04:02Z"},{"id":"gemini-weekly","window":"weekly","remaining_fraction":1}"#)
+        let executable = FileManager.default.temporaryDirectory.appendingPathComponent("UsageBar-agy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: executable) }
+        func fixture(_ body: String) throws {
+            try ("#!/bin/sh\n" + body).write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        }
+        try fixture("""
+        test "$#" = 2 && test "$1" = usage && test "$2" = --json || exit 1
+        printf '%s' '\(json)'
+        """)
+        let windows = try AntigravityProvider.readLimits(executableURL: executable)
+        try expect(windows.count == 2 && windows[.geminiWeek]?.used == 0 && windows[.geminiWeek]?.resetsAt == nil,
+                   "Use only Gemini buckets and preserve 100% remaining without a reset")
+        try expect(windows[.geminiSession]?.percentageText == "65%" &&
+                   windows[.geminiSession]?.resetsAt == ISO8601DateFormatter().date(from: "2026-12-12T18:04:02Z"),
+                   "Convert the remaining fraction to usage and parse the Gemini reset")
+        let weekly = #"{"id":"gemini-weekly","remaining_fraction":0}"#
+        let partial = try AntigravityProvider.parse(Data(response(weekly).utf8))
+        try expect(partial[.geminiWeek]?.used == 100 && partial[.geminiSession] == nil, "Missing limits stay unavailable")
+        for buckets in ["", weekly + "," + weekly, #"{"id":"gemini-5h"}"#,
+                        #"{"id":"gemini-5h","remaining_fraction":true}"#, #"{"id":"gemini-5h","remaining_fraction":1.1}"#,
+                        #"{"id":"gemini-5h","remaining_fraction":-1}"#, #"{"id":"gemini-5h","remaining_fraction":0,"reset_time":"bad"}"#] {
+            try rejects { _ = try AntigravityProvider.parse(Data(response(buckets).utf8)) }
+        }
+        try fixture("printf '%s' '\(json)'\nexit 1")
+        try rejects { _ = try AntigravityProvider.readLimits(executableURL: executable) }
+        try fixture("exec /bin/sleep 30")
+        let start = ProcessInfo.processInfo.systemUptime
+        try rejects { _ = try AntigravityProvider.readLimits(executableURL: executable, timeout: 0.1) }
+        try expect(ProcessInfo.processInfo.systemUptime - start < 3, "Stop a hung agy CLI")
+    }
+}
+
+extension UsageChecks {
+    static func subscriptionMetadata() throws {
+        let codex = try UsageParser.codex(Data(#"{"rateLimitsByLimitId":{"codex":{"planType":"plus","primary":{"usedPercent":51,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":34,"windowDurationMins":10080,"resetsAt":1800600000}}}}"#.utf8))
+        try expect(codex[.codexWeek]?.used == 34 && codex[.codexSession]?.used == 51 &&
+                   codex[.codexSession]?.resetsAt == Date(timeIntervalSince1970: 1_800_000_000) &&
+                   codex[.codexWeek]?.plan == "Plus", "Read both Plus percentages and their independent resets")
+        try rejects { _ = try UsageParser.codex(Data(#"{"rateLimits":{"primary":{"usedPercent":3,"windowDurationMins":300},"secondary":{"usedPercent":9,"windowDurationMins":300}}}"#.utf8)) }
+        let login = Data(#"{"claudeAiOauth":{"accessToken":"test-only","subscriptionType":"max","rateLimitTier":"default_claude_max_5x"}}"#.utf8)
+        let tier = try ClaudeProvider.credential(from: login).plan
+        let fallback = try UsageParser.claude(Data(#"{"seven_day":{"utilization":2}}"#.utf8), credentialPlan: tier)
+        let fresh = try UsageParser.claude(Data(#"{"subscription_type":"pro","five_hour":{"utilization":32}}"#.utf8), credentialPlan: tier)
+        try expect(fallback[.claudeWeek]?.plan == "Max 5×" && fresh[.claudeSession]?.plan == "Pro",
+                   "Prefer live Claude metadata over the approved login's tier")
+        let agy = try AntigravityProvider.parse(Data(#"{"status":"SUCCESS","command":{"name":"usage","data":{"tier":"google-ai-ultra","groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.25}]}]}}}"#.utf8))
+        try expect(agy[.geminiSession]?.plan == "Ultra" && agy[.geminiSession]?.used == 75, "Honor a reported Gemini tier")
+        try expect(UsageParser.plan("private-account-name") == nil, "Ignore arbitrary provider text")
     }
 }
