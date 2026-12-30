@@ -46,10 +46,10 @@ struct UsageHistory: Codable {
                          at date: Date = Date(), planChanged: Bool = false) {
         let meters = provider.meters.filter { windows[$0] != nil }
         guard !meters.isEmpty else { return }
-        let previous = samples.last { $0.meter.provider == provider }
+        let previous = samples.last { $0.meter.provider == provider && $0.date <= date }
         let oldMeters = provider.meters.filter { meter in
             guard let previous else { return false }
-            return samples.last(where: { $0.meter == meter })?.date == previous.date
+            return samples.last(where: { $0.meter == meter && $0.date <= date })?.date == previous.date
         }
         let tier = meters.compactMap { windows[$0]?.plan }.first
         let changed = planChanged || oldMeters != meters ||
@@ -58,7 +58,8 @@ struct UsageHistory: Codable {
         let plan = tier ?? (changed ? nil : previous?.plan)
         let bucket = floor(date.timeIntervalSince1970 / 300)
         samples.removeAll {
-            $0.meter.provider == provider && $0.segment == segment && floor($0.date.timeIntervalSince1970 / 300) == bucket
+            $0.meter.provider == provider && $0.date <= date && $0.segment == segment &&
+                floor($0.date.timeIntervalSince1970 / 300) == bucket
         }
         for meter in meters {
             guard let window = windows[meter] else { continue }
@@ -70,8 +71,10 @@ struct UsageHistory: Codable {
 
     mutating func prune(now: Date = Date()) {
         let earliest = now.addingTimeInterval(-UsageHistoryRange.month.duration)
+        // A clock rollback can put valid readings in the future. Hide them at
+        // query time, keeping them available when the clock catches up.
         samples = Array(samples.filter {
-            $0.used.isFinite && (0...100).contains($0.used) && $0.date >= earliest && $0.date <= now &&
+            $0.used.isFinite && (0...100).contains($0.used) && $0.date >= earliest &&
                 ($0.resetsAt?.timeIntervalSince1970.isFinite ?? true)
         }.sorted { $0.date < $1.date }.suffix(Self.maxSamples))
     }

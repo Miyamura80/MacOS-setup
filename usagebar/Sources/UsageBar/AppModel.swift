@@ -38,7 +38,8 @@ final class AppModel: ObservableObject {
     private var claudeSignInTask: Task<Void, Never>?
     private var submittedClaudeCode: String?
     private var pendingPlanChanges: Set<UsageProvider> = []
-    private var historyStore: UsageHistoryStore?
+    private let historyStore: UsageHistoryStore?
+    private var historyWritesBlocked = false
     private let codexFetch: @Sendable () async throws -> [Meter: UsageWindow]
     private let claudeFetch: @Sendable (Bool) async throws -> [Meter: UsageWindow]
     private let antigravityFetch: @Sendable () async throws -> [Meter: UsageWindow]
@@ -65,7 +66,7 @@ final class AppModel: ObservableObject {
             do { history = try store.load() }
             catch {
                 historyError = "Saved history could not be loaded. New readings are kept for this session."
-                self.historyStore = nil // Preserve an unreadable file instead of overwriting it.
+                historyWritesBlocked = true // Keep the store available for an explicit clear.
             }
         }
         refreshLoginStatus()
@@ -175,7 +176,7 @@ final class AppModel: ObservableObject {
     }
 
     private func saveHistory() {
-        guard let store = historyStore else { return }
+        guard let store = historyStore, !historyWritesBlocked else { return }
         do { history = try store.save(history); historyError = nil }
         catch { historyError = "History is available for this session but could not be saved." }
     }
@@ -183,6 +184,7 @@ final class AppModel: ObservableObject {
     func clearHistory() {
         do {
             try historyStore?.clear()
+            historyWritesBlocked = false
             history.clear()
             pendingPlanChanges.removeAll()
             historySelection = nil

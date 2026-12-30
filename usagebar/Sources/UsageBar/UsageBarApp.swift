@@ -211,7 +211,7 @@ struct UsagePanel: View {
             }
             .help("Percent of quota used. Up to 30 days of readings stored on this Mac. Select a graph to inspect a reading.")
             .padding(.bottom, 11)
-            UsageHistoryChart(model: model, now: max(now, model.history.samples.last?.date ?? now))
+            UsageHistoryChart(model: model, now: Date())
                 .padding(.bottom, 11)
             Divider().padding(.bottom, 11)
             ForEach(UsageProvider.allCases) { provider in

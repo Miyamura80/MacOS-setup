@@ -52,6 +52,25 @@ extension UsageChecks {
         try expect(model.history.samples.count == oldIDs.count + 2, "Append fresh Claude readings after reconnect without deleting the old ones")
         model.clearHistory()
         try expect(model.history.samples.isEmpty && (try store.load()).samples.isEmpty, "An explicit clear still removes recorded history")
+
+        try store.save(history)
+        try store.save(history)
+        let unreadable = Data(#"{"version":99,"samples":[]}"#.utf8)
+        try unreadable.write(to: store.url)
+        let recovery = AppModel(historyStore: store, claudeFetch: { _ in
+            [.claudeWeek: try UsageWindow(used: 25, resetsAt: nil)]
+        })
+        recovery.refreshClaude()
+        try await waitUntil { !recovery.refreshingClaude }
+        try expect(recovery.historyError != nil && (try Data(contentsOf: store.url)) == unreadable,
+                   "Do not overwrite unreadable history on refresh")
+        recovery.clearHistory()
+        try expect(recovery.historyError == nil && !manager.fileExists(atPath: store.url.path) &&
+                   !manager.fileExists(atPath: store.backupDirectory.path),
+                   "Confirmed clear removes the unreadable file and its backups")
+        recovery.refreshClaude()
+        try await waitUntil { !recovery.refreshingClaude }
+        try expect(try store.load().samples.map(\.used) == [25], "Resume saving after an explicit clear")
     }
 
     @MainActor

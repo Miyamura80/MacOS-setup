@@ -38,6 +38,14 @@ extension UsageChecks {
         try expect(firstBackups.count == 1, "Back up the previous snapshot before replacing the history file")
         let savedBackup = try JSONDecoder().decode(UsageHistory.self, from: Data(contentsOf: firstBackups[0]))
         try expect(savedBackup.samples.count == 2, "A backup preserves the readings from before the save")
+        let earlier = now.addingTimeInterval(-3600)
+        var rolledBack = try store.load(now: earlier)
+        try expect(rolledBack.points(for: .codexWeek, range: .day, now: earlier).isEmpty,
+                   "Hide future readings when the clock moves backward")
+        try rolledBack.record(.codex, windows: [.codexWeek: UsageWindow(used: 8, resetsAt: nil)], at: earlier)
+        try store.save(rolledBack, now: earlier)
+        try expect(try store.load(now: now).samples.map(\.used) == [5, 8, 12],
+                   "Saving after a clock rollback preserves readings when the clock catches up")
         for day in 1...9 { try store.save(history, now: now.addingTimeInterval(Double(day) * 86_400)) }
         let retainedBackups = try FileManager.default.contentsOfDirectory(at: store.backupDirectory, includingPropertiesForKeys: nil)
         try expect(retainedBackups.count == 7, "Retain seven daily backup snapshots")
